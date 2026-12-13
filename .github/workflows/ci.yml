@@ -1,0 +1,48 @@
+name: Web and optional WASM CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  external-wasm:
+    name: Optional Emscripten source build
+    if: ${{ vars.PSP_WASM_REPOSITORY != '' }}
+    runs-on: ubuntu-latest
+    container:
+      image: emscripten/emsdk:3.1.64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.PSP_WASM_REPOSITORY }}
+          ref: ${{ vars.PSP_WASM_REF || 'main' }}
+          path: external-wasm
+          token: ${{ secrets.PSP_WASM_TOKEN || github.token }}
+      - name: Configure and build with Emscripten
+        shell: bash
+        env:
+          WASM_SOURCE_DIR: ${{ vars.PSP_WASM_SOURCE_DIR || '.' }}
+          WASM_CMAKE_ARGS: ${{ vars.PSP_WASM_CMAKE_ARGS || '' }}
+        run: |
+          test -f "external-wasm/${WASM_SOURCE_DIR}/CMakeLists.txt"
+          emcmake cmake -S "external-wasm/${WASM_SOURCE_DIR}" -B build -DCMAKE_BUILD_TYPE=Release ${WASM_CMAKE_ARGS}
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure

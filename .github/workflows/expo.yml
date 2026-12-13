@@ -1,0 +1,41 @@
+name: Optional Expo CI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: detect
+        name: Detect optional Expo app
+        shell: bash
+        run: |
+          if [ -f apps/expo/package.json ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No apps/expo/package.json found; add an Expo app to enable this workflow."
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.detect.outputs.available == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/expo/package-lock.json
+      - uses: expo/expo-github-action@v8
+        if: steps.detect.outputs.available == 'true'
+        with:
+          eas-version: latest
+          expo-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - name: Install and export Expo app
+        if: steps.detect.outputs.available == 'true'
+        working-directory: apps/expo
+        run: |
+          npm ci
+          npx expo export --platform all --output-dir dist
