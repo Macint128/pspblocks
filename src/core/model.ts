@@ -61,11 +61,12 @@ export const INITIAL_BLOCKS: EditorBlock[] = [
   { id: "struct-state", kind: "structure", title: "struct PPSSPPInputState", detail: "buttons · analog · frame", color: "orange" },
   { id: "pointer-state", kind: "pointer", title: "connect pointer", detail: "PPSSPPInputState* → input_state", color: "pink" },
   { id: "libretro-poll", kind: "libretro", title: "libretro_input_poll()", detail: "read current controller state", color: "lime" },
+  { id: "libretro-input-state", kind: "libretro", title: "libretro callback handoff", detail: "typed pointer input", color: "lime" },
 ];
 
 export const INITIAL_POINTERS: PointerEdge[] = [
   { id: "ptr-1", from: "struct-state", to: "pointer-state", label: "state*" },
-  { id: "ptr-2", from: "pointer-state", to: "libretro-poll", label: "input_state" },
+  { id: "ptr-2", from: "pointer-state", to: "libretro-input-state", label: "input_state" },
 ];
 
 export function updateMapping(mappings: InputMappings, button: PadButton, key: string): InputMappings {

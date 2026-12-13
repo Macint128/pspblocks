@@ -22,6 +22,8 @@ Three possible directions considered: terminal-native neon (0.08), playful toy-l
 ## Project structure
 - `src/App.tsx`: application shell, tabs, interactions, panels, persisted UI state.
 - `src/core/model.ts`: input mapping, block presets, pointer edge operations, and build validation.
+- `src/editor/blockly.ts`: custom Blockly blocks, typed toolbox categories, workspace XML seed, model projection, and pointer-edge extraction.
+- `src/editor/blockly.test.ts`: connector compatibility and toolbox-mode tests.
 - `src/core/model.test.ts`: focused tests for meaningful state transitions.
 - `src/styles.css`: responsive dark workbench design system.
 - `public/manus-routes.json`: route manifest (single-page app: `/`).
@@ -29,6 +31,7 @@ Three possible directions considered: terminal-native neon (0.08), playful toy-l
 - `.github/workflows/expo.yml`: manual, optional Expo CI template for a future `apps/expo` app.
 
 ## Integration boundaries
+- **Block editor:** `react-blockly@9.0.0` owns the React workspace lifecycle and callbacks; `blockly@^13.5.1` supplies PSP/libretro custom blocks, typed value connectors, and the Blockly toolbox. Workspace XML is stored in browser local storage and the PSP mapping tab synchronizes with the key event block. Used APIs: `BlocklyWorkspace` props `initialXml`, `toolboxConfiguration`, `workspaceConfiguration`, `onWorkspaceChange`, `onXmlChange`, and `onInject`. Sources: [react-blockly package](https://www.npmjs.com/package/react-blockly) and [Blockly web setup guide](https://developers.google.com/blockly/guides/get-started/web). The package README notes the original maintainer no longer maintains it, so future upgrades should verify compatibility before updating.
 - **PSP input mapping:** client-side only, saved in local storage. A device emulator/runtime is not bundled.
 - **WASM Linux build:** build source repository, ref, source directory, and command are configurable in the UI. No remote clone/build runs in the browser. CI uses an optional repository variable and an Emscripten/CMake starting point; adapt toolchain flags to the chosen project.
 - **libretro PPSSPP core lab:** mock fixture output only until a real core source/build/test harness is connected. No reverse-engineering result or core test pass is claimed.

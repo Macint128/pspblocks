@@ -1,4 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import * as Blockly from "blockly/core";
+import { BlocklyWorkspace, type ToolboxDefinition } from "react-blockly";
+import type { WorkspaceSvg } from "blockly/core";
+import {
+  BLOCK_TYPE_BY_KIND,
+  collectPointerEdges,
+  createToolbox,
+  DEFAULT_BLOCKLY_XML,
+  editorBlockFromBlockly,
+  isPadButton,
+  type EditorMode,
+  WORKSPACE_CONFIGURATION,
+} from "./editor/blockly";
 import {
   DEFAULT_MAPPINGS,
   INITIAL_BLOCKS,
@@ -6,7 +19,6 @@ import {
   PAD_BUTTONS,
   createBlock,
   restoreState,
-  togglePointer,
   updateMapping,
   validateBuildSettings,
   type BlockKind,
@@ -18,8 +30,6 @@ import {
 } from "./core/model";
 
 type PageId = "blocks" | "psp" | "build" | "core" | "actions";
-type EditorMode = "code" | "psp" | "structs" | "pointers";
-
 const NAV: { id: PageId; label: string; icon: string; hint: string }[] = [
   { id: "blocks", label: "Blocks", icon: "blocks", hint: "Workspace" },
   { id: "psp", label: "PSP Pad Map", icon: "gamepad", hint: "12 controls" },
@@ -52,6 +62,14 @@ const readStored = <T extends object,>(key: string, fallback: T): T => {
   }
 };
 
+const readStoredString = (key: string, fallback: string): string => {
+  try {
+    return localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
+
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
   const common = { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const, "aria-hidden": true as const };
   const paths: Record<string, import("react").ReactNode> = {
@@ -77,18 +95,30 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
 function App() {
   const [page, setPage] = useState<PageId>("blocks");
   const [editorMode, setEditorMode] = useState<EditorMode>("code");
+  const [initialBlocklyXml] = useState(() => readStoredString("pspblocks-blockly-xml", DEFAULT_BLOCKLY_XML));
+  const [blocklyXml, setBlocklyXml] = useState(initialBlocklyXml);
+  const [workspace, setWorkspace] = useState<WorkspaceSvg | null>(null);
   const [blocks, setBlocks] = useState<EditorBlock[]>(() => readStored("pspblocks-blocks", INITIAL_BLOCKS));
   const [pointers, setPointers] = useState<PointerEdge[]>(() => readStored("pspblocks-pointers", INITIAL_POINTERS));
   const [mappings, setMappings] = useState<InputMappings>(() => readStored("pspblocks-mappings", DEFAULT_MAPPINGS));
   const [build, setBuild] = useState<BuildSettings>(() => readStored("pspblocks-build", defaultBuild));
   const [selectedBlock, setSelectedBlock] = useState("psp-up");
   const [notice, setNotice] = useState("Workspace ready · local draft");
-  const [consoleLines, setConsoleLines] = useState<string[]>(["[11:35:12] Workspace loaded", "[11:35:12] 5 blocks · 2 pointer links · local draft"]);
+  const [consoleLines, setConsoleLines] = useState<string[]>(["[11:35:12] Blockly workspace loaded", "[11:35:12] 6 blocks · 2 typed pointer links · local draft"]);
 
+  useEffect(() => { localStorage.setItem("pspblocks-blockly-xml", blocklyXml); }, [blocklyXml]);
   useEffect(() => { localStorage.setItem("pspblocks-blocks", JSON.stringify(blocks)); }, [blocks]);
   useEffect(() => { localStorage.setItem("pspblocks-pointers", JSON.stringify(pointers)); }, [pointers]);
   useEffect(() => { localStorage.setItem("pspblocks-mappings", JSON.stringify(mappings)); }, [mappings]);
   useEffect(() => { localStorage.setItem("pspblocks-build", JSON.stringify(build)); }, [build]);
+  useEffect(() => {
+    const eventBlock = workspace?.getAllBlocks(false).find((block) => block.type === "psp_event_key_pressed");
+    const mappingBlock = eventBlock?.getNextBlock();
+    const button = mappingBlock?.type === "psp_map_button" ? String(mappingBlock.getFieldValue("BUTTON") ?? "") : "";
+    if (!eventBlock || !isPadButton(button)) return;
+    const mappedKey = mappings[button];
+    if (eventBlock.getFieldValue("KEY") !== mappedKey) eventBlock.setFieldValue(mappedKey, "KEY");
+  }, [workspace, mappings]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 4200);
@@ -103,7 +133,70 @@ function App() {
     setConsoleLines((lines) => [`[${timestamp}] ${message}`, ...lines].slice(0, 6));
   };
 
+  const handleWorkspaceChange = (nextWorkspace: WorkspaceSvg) => {
+    const nextBlocks = nextWorkspace.getAllBlocks(false)
+      .map(editorBlockFromBlockly)
+      .filter((block): block is EditorBlock => block !== null);
+    setBlocks((current) => current.length === nextBlocks.length && current.every((block, index) => {
+      const next = nextBlocks[index];
+      return block.id === next.id && block.kind === next.kind && block.title === next.title && block.detail === next.detail && block.color === next.color;
+    }) ? current : nextBlocks);
+
+            const nextPointers = collectPointerEdges(nextWorkspace);
+            setPointers((current) => current.length === nextPointers.length && current.every((edge, index) => {
+              const next = nextPointers[index];
+              return edge.id === next.id && edge.from === next.from && edge.to === next.to && edge.label === next.label;
+            }) ? current : nextPointers);
+
+            const nextXml = Blockly.Xml.domToText(Blockly.Xml.workspaceToDom(nextWorkspace));
+            setBlocklyXml((current) => current === nextXml ? current : nextXml);
+
+            const selected = Blockly.common.getSelected();
+            const selectedId = selected && "id" in selected ? selected.id : null;
+            if (typeof selectedId === "string" && nextWorkspace.getBlockById(selectedId)) setSelectedBlock(selectedId);
+
+    const eventBlock = nextWorkspace.getAllBlocks(false).find((block) => block.type === "psp_event_key_pressed");
+    const mappingBlock = eventBlock?.getNextBlock();
+    const key = String(eventBlock?.getFieldValue("KEY") ?? "");
+    const button = mappingBlock?.type === "psp_map_button" ? String(mappingBlock.getFieldValue("BUTTON") ?? "") : "";
+    if (key && isPadButton(button)) {
+      setMappings((current) => current[button] === key ? current : updateMapping(current, button, key));
+    }
+  };
+
+  const selectBlock = (id: string) => {
+    setSelectedBlock(id);
+    workspace?.getBlockById(id)?.select();
+  };
+
+  const toggleWorkspacePointer = (from: string, to: string) => {
+    const source = workspace?.getBlockById(from);
+    const target = workspace?.getBlockById(to);
+    const output = source?.outputConnection;
+    const input = target?.getInput("STATE")?.connection;
+    if (!workspace || !source || !target || !output || !input) {
+      setNotice("Choose a struct or pointer block with a typed STATE connector.");
+      return;
+    }
+
+    const connected = input.targetBlock();
+    if (connected?.id === source.id) {
+      input.disconnect();
+      return;
+    }
+    if (connected) input.disconnect();
+    const reason = workspace.connectionChecker.canConnectWithReason(input, output, false);
+    if (reason !== Blockly.Connection.CAN_CONNECT) {
+      setNotice("Connector types do not match. Structs connect to pointers; pointers connect to callbacks.");
+      return;
+    }
+    input.connect(output);
+  };
+
   const saveWorkspace = () => {
+    const currentXml = workspace ? Blockly.Xml.domToText(Blockly.Xml.workspaceToDom(workspace)) : blocklyXml;
+    localStorage.setItem("pspblocks-blockly-xml", currentXml);
+    setBlocklyXml(currentXml);
     localStorage.setItem("pspblocks-blocks", JSON.stringify(blocks));
     localStorage.setItem("pspblocks-pointers", JSON.stringify(pointers));
     localStorage.setItem("pspblocks-mappings", JSON.stringify(mappings));
@@ -118,11 +211,23 @@ function App() {
   };
 
   const addBlock = (kind: BlockKind) => {
-    const block = createBlock(kind);
-    setBlocks((current) => [...current, block]);
+    const preset = createBlock(kind);
+    if (!workspace) {
+      setBlocks((current) => [...current, preset]);
+      setSelectedBlock(preset.id);
+      return;
+    }
+    const id = workspace.getBlockById(preset.id) ? `${preset.id}-${Date.now()}` : preset.id;
+    const block = workspace.newBlock(BLOCK_TYPE_BY_KIND[kind], id);
+    if (block.type === "psp_event_key_pressed") block.setFieldValue(mappings["D-pad Up"], "KEY");
+    block.initSvg();
+    block.render();
+    const index = workspace.getAllBlocks(false).length - 1;
+    block.moveBy(56 + (index % 2) * 245, 48 + Math.floor(index / 2) * 105);
+    block.select();
     setSelectedBlock(block.id);
-    setNotice(`${kindLabels[kind]} block added`);
-    log(`Added ${kindLabels[kind]} block · ${block.title}`);
+    setNotice(`${kindLabels[kind]} block added to Blockly`);
+    log(`Added ${kindLabels[kind]} block · ${preset.title}`);
   };
 
   return (
@@ -154,7 +259,23 @@ function App() {
           <div className="topbar-actions"><div className="sync-state"><span className="sync-dot" /> All changes saved</div><button className="button button-quiet" onClick={saveWorkspace}><Icon name="save" size={15} /> Save</button><button className="button button-run" onClick={runPreview}><Icon name="play" size={15} /> Run preview</button></div>
         </header>
 
-        {page === "blocks" && <BlocksPage blocks={blocks} pointers={pointers} selected={selected} selectedId={selectedBlock} mode={editorMode} onMode={setEditorMode} onSelect={setSelectedBlock} onAdd={addBlock} onTogglePointer={(from, to) => setPointers((edges) => togglePointer(edges, from, to))} />}
+        {page === "blocks" && <BlocksPage
+          blocks={blocks}
+          pointers={pointers}
+          selected={selected}
+          selectedId={selectedBlock}
+          mode={editorMode}
+          mappings={mappings}
+          initialXml={blocklyXml}
+          onMode={setEditorMode}
+          onSelect={selectBlock}
+          onAdd={addBlock}
+          onTogglePointer={toggleWorkspacePointer}
+          onWorkspaceReady={setWorkspace}
+          onWorkspaceChange={handleWorkspaceChange}
+          onXmlChange={setBlocklyXml}
+          onNotice={setNotice}
+        />}
         {page === "psp" && <PspPage mappings={mappings} onMappings={setMappings} />}
         {page === "build" && <BuildPage settings={build} onChange={setBuild} onLog={log} onNotice={setNotice} />}
         {page === "core" && <CorePage onLog={log} />}
@@ -167,57 +288,74 @@ function App() {
   );
 }
 
-function BlocksPage({ blocks, pointers, selected, selectedId, mode, onMode, onSelect, onAdd, onTogglePointer }: {
-  blocks: EditorBlock[]; pointers: PointerEdge[]; selected?: EditorBlock; selectedId: string; mode: EditorMode;
-  onMode: (mode: EditorMode) => void; onSelect: (id: string) => void; onAdd: (kind: BlockKind) => void; onTogglePointer: (from: string, to: string) => void;
+function BlocksPage({ blocks, pointers, selected, selectedId, mode, mappings, initialXml, onMode, onSelect, onAdd, onTogglePointer, onWorkspaceReady, onWorkspaceChange, onXmlChange, onNotice }: {
+  blocks: EditorBlock[];
+  pointers: PointerEdge[];
+  selected?: EditorBlock;
+  selectedId: string;
+  mode: EditorMode;
+  mappings: InputMappings;
+  initialXml: string;
+  onMode: (mode: EditorMode) => void;
+  onSelect: (id: string) => void;
+  onAdd: (kind: BlockKind) => void;
+  onTogglePointer: (from: string, to: string) => void;
+  onWorkspaceReady: (workspace: WorkspaceSvg | null) => void;
+  onWorkspaceChange: (workspace: WorkspaceSvg) => void;
+  onXmlChange: (xml: string) => void;
+  onNotice: (message: string) => void;
 }) {
   const [source, setSource] = useState("struct-state");
-  const [target, setTarget] = useState("libretro-poll");
+  const [target, setTarget] = useState("pointer-state");
+  const toolboxConfiguration = useMemo(() => createToolbox(mode) as ToolboxDefinition, [mode]);
   const addKinds: BlockKind[] = mode === "psp" ? ["psp", "event"] : mode === "structs" ? ["structure"] : mode === "pointers" ? ["pointer"] : ["event", "psp", "structure", "pointer", "libretro"];
   const modes: { id: EditorMode; label: string; count?: string }[] = [
-    { id: "code", label: "Code", count: "05" },
+    { id: "code", label: "Code", count: String(blocks.length).padStart(2, "0") },
     { id: "psp", label: "PSP Blocks", count: "12" },
     { id: "structs", label: "Structs", count: "03" },
     { id: "pointers", label: "Pointers", count: String(pointers.length).padStart(2, "0") },
   ];
+  const heading = mode === "code" ? "Input pipeline" : mode === "psp" ? "PSP input blocks" : mode === "structs" ? "Grouped structures" : "Pointer connections";
 
   return (
     <div className="page-content editor-page">
-      <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" /> PSP INPUT · LIBRETRO</div><h1>Build with blocks<span className="heading-period">.</span></h1><p>Wire PSP controls into a typed input pipeline.</p></div><div className="heading-meta"><span className="pill pill-green"><span /> DRAFT</span><span className="project-path">main / input-map</span></div></div>
-      <div className="editor-tabs" role="tablist" aria-label="Block editor views">{modes.map((item) => <button key={item.id} role="tab" aria-selected={mode === item.id} className={mode === item.id ? "selected" : ""} onClick={() => onMode(item.id)}>{item.label}<span>{item.count}</span></button>)}<div className="tab-spacer" /><div className="canvas-tools"><span className="zoom-label">100%</span><button title="Add selected block" onClick={() => onAdd(mode === "psp" ? "psp" : mode === "structs" ? "structure" : mode === "pointers" ? "pointer" : "libretro")}><Icon name="plus" size={16} /></button></div></div>
+      <div className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line" /> PSP INPUT · LIBRETRO</div><h1>Build with blocks<span className="heading-period">.</span></h1><p>Drag, snap, and type-check PSP/libretro blocks in a Blockly workspace.</p></div><div className="heading-meta"><span className="pill pill-green"><span /> DRAFT</span><span className="project-path">main / input-map</span></div></div>
+      <div className="editor-tabs" role="tablist" aria-label="Block editor views">{modes.map((item) => <button key={item.id} role="tab" aria-selected={mode === item.id} className={mode === item.id ? "selected" : ""} onClick={() => onMode(item.id)}>{item.label}<span>{item.count}</span></button>)}<div className="tab-spacer" /><div className="canvas-tools"><span className="zoom-label">BLOCKLY</span><button title="Add selected block" onClick={() => onAdd(mode === "psp" ? "psp" : mode === "structs" ? "structure" : mode === "pointers" ? "pointer" : "event")}><Icon name="plus" size={16} /></button></div></div>
 
       <div className="editor-grid">
         <section className="toolbox-panel panel">
-          <div className="panel-title-row"><div><span className="section-kicker">TOOLBOX</span><h2>Blocks</h2></div><button className="square-button" title="Add block" onClick={() => onAdd(addKinds[0] ?? "psp")}><Icon name="plus" size={15} /></button></div>
-          <div className="tool-search"><span>⌕</span><span>Find a block</span><kbd>⌘ K</kbd></div>
-          <div className="category-label">CATEGORIES</div>
+          <div className="panel-title-row"><div><span className="section-kicker">QUICK ADD</span><h2>Blocks</h2></div><button className="square-button" title="Add block" onClick={() => onAdd(addKinds[0] ?? "psp")}><Icon name="plus" size={15} /></button></div>
+          <div className="tool-search"><span>⌕</span><span>Native Blockly toolbox</span></div>
+          <div className="category-label">INSERT BLOCK</div>
           <div className="category-list">{(["event", "psp", "structure", "pointer", "libretro"] as BlockKind[]).map((kind) => <button className={`category-row ${kind}`} key={kind} onClick={() => onAdd(kind)}><span className="category-swatch" /><b>{kindLabels[kind]}</b><span className="category-count">{kind === "psp" ? "12" : kind === "structure" ? "03" : "02"}</span></button>)}</div>
-          <div className="toolbox-note"><Icon name="spark" size={15} /><span>Drag-and-drop editing is next. Click a category to add a block.</span></div>
+          <div className="toolbox-note"><Icon name="spark" size={15} /><span>Drag from Blockly's toolbox or quick-add a block here. Connections are type-checked.</span></div>
         </section>
 
         <section className="canvas-panel panel">
-          <div className="canvas-header"><div><span className="canvas-breadcrumb">WORKSPACE <span>/</span> {mode === "code" ? "SCRIPT" : modes.find((item) => item.id === mode)?.label.toUpperCase()}</span><h2>{mode === "code" ? "Input pipeline" : mode === "psp" ? "PSP input blocks" : mode === "structs" ? "Grouped structures" : "Pointer connections"}</h2></div><div className="canvas-actions"><span className="small-status"><i /> {blocks.length} blocks</span><button className="square-button" onClick={() => onAdd(mode === "psp" ? "psp" : mode === "structs" ? "structure" : mode === "pointers" ? "pointer" : "event")}><Icon name="plus" size={15} /></button></div></div>
+          <div className="canvas-header"><div><span className="canvas-breadcrumb">BLOCKLY WORKSPACE <span>/</span> {mode === "code" ? "SCRIPT" : modes.find((item) => item.id === mode)?.label.toUpperCase()}</span><h2>{heading}</h2></div><div className="canvas-actions"><span className="small-status"><i /> {blocks.length} blocks</span><button className="square-button" onClick={() => onAdd(mode === "psp" ? "psp" : mode === "structs" ? "structure" : mode === "pointers" ? "pointer" : "event")}><Icon name="plus" size={15} /></button></div></div>
           <div className={`canvas-body mode-${mode}`}>
-            <div className="canvas-watermark">PSP<span>·</span>INPUT GRAPH <span className="watermark-version">01</span></div>
-            {mode === "code" && <div className="script-stage"><div className="script-label"><span className="stage-dot" /> ON INPUT</div><div className="block-stack">{blocks.map((block, index) => <BlockCard key={block.id} block={block} selected={selectedId === block.id} index={index} onClick={() => onSelect(block.id)} />)}</div><div className="script-end">END OF FLOW <span>⌄</span></div><div className="signal-card"><div className="signal-icon"><Icon name="pointer" size={17} /></div><div><b>input_state</b><small>PORT 0 · JOYPAD</small></div><span className="signal-active"><i />READY</span></div><svg className="canvas-wire" viewBox="0 0 220 470" preserveAspectRatio="none" aria-hidden="true"><path d="M 5 72 C 75 72, 68 370, 210 370" /><circle cx="5" cy="72" r="4" /><circle cx="210" cy="370" r="4" /></svg></div>}
-            {mode === "psp" && <div className="psp-block-stage"><div className="stage-caption">INPUT EVENT · KEYBOARD</div><div className="visual-block event-block" onClick={() => onSelect("event-key")}><div className="block-topline"><span className="block-icon">⚡</span><b>when key pressed</b><span className="socket-dot" /></div><div className="block-slot">[ <kbd>W</kbd> ]</div></div><div className="block-connector" /><div className="visual-block psp-block" onClick={() => onSelect("psp-up")}><div className="block-topline"><span className="block-icon">✣</span><b>map to PSP button</b><span className="socket-dot" /></div><div className="block-slot">[ <span className="key-chip">D-pad Up</span> ]</div><div className="block-foot">button: <code>RETRO_DEVICE_ID_JOYPAD_UP</code></div></div><div className="psp-preview-card"><div className="mini-pad"><div className="mini-pad-up">↑</div><div className="mini-pad-left">←</div><div className="mini-pad-center">+</div><div className="mini-pad-right">→</div><div className="mini-pad-down">↓</div></div><div><span className="section-kicker">ACTIVE MAPPING</span><b>W <span>→</span> D-pad Up</b><small>Change the key in PSP Pad Map.</small></div><Icon name="chevron" size={16} /></div></div>}
-            {mode === "structs" && <div className="struct-stage"><div className="stage-caption">DATA SHAPES · GROUPED FIELDS</div><div className="struct-card"><div className="struct-card-head"><span className="struct-type">STRUCT</span><span className="struct-menu">•••</span></div><h3>PPSSPPInputState</h3><p>Controller state passed through the libretro input callbacks.</p><div className="struct-field"><span className="field-grip">⠿</span><code>buttons</code><span className="field-type">uint32_t[16]</span><span className="field-port blue-port" /></div><div className="struct-field"><span className="field-grip">⠿</span><code>analog</code><span className="field-type">int16_t[4]</span><span className="field-port violet-port" /></div><div className="struct-field"><span className="field-grip">⠿</span><code>frame</code><span className="field-type">uint64_t</span><span className="field-port orange-port" /></div><div className="struct-card-foot"><span>3 FIELDS</span><button onClick={() => onAdd("structure")}><Icon name="plus" size={13} /> Add field group</button></div></div><div className="struct-side-note"><span className="note-line" /><div><b>Structure bundles</b><p>Keep related input state together. Select a block to inspect its type and fields.</p><button onClick={() => onSelect("struct-state")}>Inspect struct <Icon name="chevron" size={13} /></button></div></div></div>}
-            {mode === "pointers" && <div className="pointer-stage"><div className="stage-caption">POINTER GRAPH · TOGGLE A CONNECTION</div><div className="pointer-node-row"><div className="pointer-node struct-node"><span className="pointer-type">SOURCE · STRUCT</span><b>PPSSPPInputState</b><small>state : PPSSPPInputState</small><span className="port-dot out-dot" /></div><div className="pointer-cable"><span className="cable-label">state*</span><svg viewBox="0 0 110 45" preserveAspectRatio="none"><path d="M0 22 C36 22 72 22 110 22" /></svg></div><div className="pointer-node libretro-node"><span className="pointer-type">TARGET · CALLBACK</span><b>input_state</b><small>retro_input_state_t</small><span className="port-dot in-dot" /></div></div><div className="connect-card"><div className="connect-card-title"><div className="connect-icon"><Icon name="pointer" size={16} /></div><div><b>Connect a pointer</b><small>Toggle a visual data link between blocks</small></div></div><div className="connect-controls"><label>FROM<select value={source} onChange={(event) => setSource(event.target.value)}>{blocks.map((block) => <option key={block.id} value={block.id}>{block.title}</option>)}</select></label><Icon name="chevron" size={15} /><label>TO<select value={target} onChange={(event) => setTarget(event.target.value)}>{blocks.map((block) => <option key={block.id} value={block.id}>{block.title}</option>)}</select></label><button className="button button-connect" onClick={() => onTogglePointer(source, target)}><Icon name="pointer" size={14} /> Toggle</button></div><div className="connection-list"><span className="section-kicker">CURRENT LINKS</span>{pointers.length === 0 ? <p className="empty-note">No pointer links yet. Choose two blocks above to connect them.</p> : pointers.map((edge) => <div className="connection-row" key={edge.id}><span className="connection-dot" /><code>{blocks.find((block) => block.id === edge.from)?.title ?? edge.from}</code><span className="connection-arrow">→</span><code>{blocks.find((block) => block.id === edge.to)?.title ?? edge.to}</code><small>{edge.label}</small></div>)}</div></div></div>}
-            <div className="canvas-coordinate">x: 120&nbsp;&nbsp; y: 084 <span>GRID 16</span></div>
+            <div className="canvas-watermark workspace-watermark">BLOCKLY<span>·</span>DRAG & CONNECT</div>
+            <BlocklyWorkspace
+              className="blockly-host"
+              initialXml={initialXml}
+              toolboxConfiguration={toolboxConfiguration}
+              workspaceConfiguration={WORKSPACE_CONFIGURATION}
+              onInject={onWorkspaceReady}
+              onDispose={() => onWorkspaceReady(null)}
+              onWorkspaceChange={onWorkspaceChange}
+              onXmlChange={onXmlChange}
+              onImportXmlError={() => onNotice("Saved Blockly workspace could not be restored")}
+            />
+            <div className="canvas-coordinate">DRAG BLOCKS · CONNECT MATCHED TYPES</div>
           </div>
-          <div className="canvas-footer"><span><i /> Scratch-style workspace · preview only</span><span>⌘ + scroll to zoom</span></div>
+          <div className="canvas-footer"><span><i /> Blockly drag-and-drop · workspace XML saved locally</span><span>Use Blockly zoom controls</span></div>
         </section>
 
-        <aside className="inspector-panel panel"><div className="inspector-head"><div><span className="section-kicker">INSPECTOR</span><h2>Properties</h2></div><button className="square-button" title="Inspector options"><Icon name="settings" size={14} /></button></div>{selected ? <><div className={`inspector-color ${selected.color}`}><span className="inspector-block-icon">{selected.kind === "pointer" ? "↗" : selected.kind === "structure" ? "▦" : selected.kind === "psp" ? "✣" : selected.kind === "event" ? "⚡" : "⌘"}</span><div><b>{kindLabels[selected.kind]}</b><small>BLOCK NODE · {selected.id}</small></div><span className="mini-more">•••</span></div><div className="property-section"><label>LABEL</label><div className="property-value">{selected.title}</div></div><div className="property-section"><label>OUTPUT</label><div className="property-value code-value">{selected.detail}</div></div><div className="property-section"><label>CONNECTOR TYPE</label><div className="type-chip"><span className={selected.kind === "pointer" ? "violet" : selected.kind === "structure" ? "orange" : "blue"} />{selected.kind === "pointer" ? "Pointer · *" : selected.kind === "structure" ? "Struct bundle" : selected.kind === "event" ? "Event · hat" : "Value · data"}</div></div><div className="inspector-section-title"><span>DATA FLOW</span><small>{pointers.filter((edge) => edge.from === selected.id || edge.to === selected.id).length} LINKS</small></div><div className="flow-mini">{pointers.filter((edge) => edge.from === selected.id || edge.to === selected.id).map((edge) => <div className="flow-mini-row" key={edge.id}><span className="flow-line" /><span>{edge.from === selected.id ? "→" : "←"}</span><b>{blocks.find((block) => block.id === (edge.from === selected.id ? edge.to : edge.from))?.title ?? "Unknown block"}</b></div>)}{pointers.filter((edge) => edge.from === selected.id || edge.to === selected.id).length === 0 && <span className="inspector-empty">No links attached</span>}</div><div className="inspector-tip"><Icon name="spark" size={15} /><span>Block logic is a visual prototype. Code generation is not connected yet.</span></div></> : <div className="inspector-placeholder">Select a block to inspect its properties.</div>}</aside>
+        <aside className="inspector-panel panel"><div className="inspector-head"><div><span className="section-kicker">INSPECTOR</span><h2>Properties</h2></div><button className="square-button" title="Inspector options"><Icon name="settings" size={14} /></button></div>{selected ? <><div className={`inspector-color ${selected.color}`}><span className="inspector-block-icon">{selected.kind === "pointer" ? "↗" : selected.kind === "structure" ? "▦" : selected.kind === "psp" ? "✣" : selected.kind === "event" ? "⚡" : "⌘"}</span><div><b>{kindLabels[selected.kind]}</b><small>BLOCK NODE · {selected.id}</small></div><span className="mini-more">•••</span></div><div className="property-section"><label>LABEL</label><div className="property-value">{selected.title}</div></div><div className="property-section"><label>OUTPUT</label><div className="property-value code-value">{selected.detail}</div></div><div className="property-section"><label>CONNECTOR TYPE</label><div className="type-chip"><span className={selected.kind === "pointer" ? "violet" : selected.kind === "structure" ? "orange" : "blue"} />{selected.kind === "pointer" ? "Pointer · *" : selected.kind === "structure" ? "Struct bundle" : selected.kind === "event" ? "Event · hat" : "Value · data"}</div></div><div className="inspector-section-title"><span>DATA FLOW</span><small>{pointers.filter((edge) => edge.from === selected.id || edge.to === selected.id).length} LINKS</small></div><div className="flow-mini">{pointers.filter((edge) => edge.from === selected.id || edge.to === selected.id).map((edge) => <div className="flow-mini-row" key={edge.id}><span className="flow-line" /><span>{edge.from === selected.id ? "→" : "←"}</span><b>{blocks.find((block) => block.id === (edge.from === selected.id ? edge.to : edge.from))?.title ?? "Unknown block"}</b></div>)}{pointers.filter((edge) => edge.from === selected.id || edge.to === selected.id).length === 0 && <span className="inspector-empty">No links attached</span>}</div><div className="inspector-tip"><Icon name="spark" size={15} /><span>Blocks use real Blockly connectors. Code generation and PPSSPP execution are not connected.</span></div></> : <div className="inspector-placeholder">Select a block to inspect its properties.</div>}</aside>
       </div>
-      <div className="editor-status-row"><span><i className="status-lime" /> Ready</span><span>W → D-pad Up</span><span>{pointers.length} pointer links</span><span className="status-right">No compiler attached</span></div>
+      <div className="editor-status-row"><span><i className="status-lime" /> Ready</span><span>{mappings["D-pad Up"]} → D-pad Up</span><span>{pointers.length} typed pointer links</span><span className="status-right">No compiler attached</span></div>
     </div>
   );
-}
-
-function BlockCard({ block, selected, index, onClick }: { block: EditorBlock; selected: boolean; index: number; onClick: () => void }) {
-  const icon = block.kind === "event" ? "⚡" : block.kind === "psp" ? "✣" : block.kind === "structure" ? "▦" : block.kind === "pointer" ? "↗" : "⌘";
-  return <button onClick={onClick} className={`block-card ${block.color} ${selected ? "is-selected" : ""}`} style={{ marginLeft: Math.min(index * 7, 28) }}><span className="block-socket block-socket-top" /><span className="block-icon">{icon}</span><span className="block-card-copy"><b>{block.title}</b><small>{block.detail}</small></span><span className="block-port" /><span className="block-socket block-socket-bottom" /></button>;
 }
 
 function PspPage({ mappings, onMappings }: { mappings: InputMappings; onMappings: (next: InputMappings) => void }) {

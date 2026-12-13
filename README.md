@@ -1,6 +1,6 @@
 # PSPBlocks
 
-A Scratch-inspired React workbench for experimenting with PSP input mappings and libretro-style data flow. The interface includes a visual block canvas, grouped struct blocks, pointer links, a WASM build setup panel, a core test fixture, and GitHub Actions templates.
+A Scratch-inspired React workbench for experimenting with PSP input mappings and libretro-style data flow. The editor uses `react-blockly` with custom Blockly blocks, grouped struct blocks, typed pointer connectors, a WASM build setup panel, a core test fixture, and GitHub Actions templates.
 
 ## Run locally
 
@@ -20,8 +20,8 @@ npm run build
 
 ## Workbench areas
 
-- **Blocks:** add and inspect event, PSP input, structure, pointer, and libretro blocks.
-- **PSP Pad Map:** change keyboard-to-pad mappings; the starter mapping is `W → D-pad Up`. Mappings persist in this browser.
+- **Blocks:** drag blocks from the mode-specific Blockly toolbox or use quick-add; typed value connectors link `PPSSPPInputState` → `PPSSPPInputState*` → libretro callback blocks. The sample graph starts at `W → D-pad Up`.
+- **PSP Pad Map:** change keyboard-to-pad mappings; the starter mapping is `W → D-pad Up`. Mapping changes update the Blockly key-event field, and workspace XML plus mappings persist in this browser.
 - **WASM Builder:** save external source/build settings and validate them in a dry-run. This browser UI does not clone a repository or execute a compiler.
 - **Core Lab:** organizes callback and input-state test setup. Its sample results are explicitly mock fixtures; no PPSSPP core is built, analyzed, or tested.
 - **GitHub Actions:** web checks run on pushes and pull requests. The external Emscripten job is opt-in. An optional Expo workflow is manually triggered and skips until an Expo app is added.
